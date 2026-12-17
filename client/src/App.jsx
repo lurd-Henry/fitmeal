@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Route, Routes, useNavigate, useParams, useLocation } from 'react-router-dom';
 import { ArrowRight, ArrowUpRight, Check, ChefHat, Clock, Instagram, Leaf, MapPin, Minus, Plus, Printer, ShoppingBag, ShoppingBasket, Star, X } from 'lucide-react';
-const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
+const API = import.meta.env.VITE_API_URL || 'https://fitmeal-production.up.railway.app/api';
 const RESTAURANT_LOCATION = import.meta.env.VITE_RESTAURANT_LOCATION || 'Lagos, Nigeria';
 const RESTAURANT_HOURS = import.meta.env.VITE_RESTAURANT_HOURS || 'Mon–Sat · 9:00 am–8:00 pm';
 const RESTAURANT_PHONE = import.meta.env.VITE_RESTAURANT_PHONE || '';

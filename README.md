@@ -3,12 +3,12 @@
 ## Project structure and choices
 
 ```text
-client/                 React + Vite + TypeScript customer and staff UI
-  src/App.tsx            Public pages, order basket, staff tablet flow
+client/                 React + Vite JavaScript customer and staff UI
+  src/App.jsx            Public pages, order basket, staff tablet flow
   src/style.css          Responsive UI and 80 mm print layout
-server/                 Express + TypeScript REST API
-  src/index.ts           API routes, sessions, validation, order transactions
-  src/schema.ts          Drizzle PostgreSQL schema
+server/                 Express JavaScript REST API
+  src/index.js           API routes, sessions, validation, order transactions
+  src/schema.js          Drizzle PostgreSQL schema
   migrations/            Initial PostgreSQL migration
   seed.json              Starter menu
 ```

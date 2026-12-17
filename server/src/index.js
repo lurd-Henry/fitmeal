@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
-import session from 'express-session';
-import connectPgSimple from 'connect-pg-simple';
+import cookieParser from 'cookie-parser';
+import jwt from 'jsonwebtoken';
 import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
@@ -16,19 +16,51 @@ import { orderSchema, printSchema } from './validation.js';
 import { calculateTotalCents, canCreateOrder, shouldRecordPrintAttempt } from './domain.js';
 const app = express();
 const origin = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.RAILWAY_ENVIRONMENT);
+const jwtSecret = process.env.JWT_SECRET || process.env.JWT || (isProduction ? '' : 'local-development-jwt-secret-change-me');
+if (!jwtSecret) throw new Error('JWT_SECRET (or JWT) is required in production');
+const tokenCookie = 'fitmeal.token';
+const tokenLifetimeMs = 8 * 60 * 60 * 1000;
+const secureCookie = process.env.COOKIE_SECURE === 'true' || isProduction;
+const setToken = (res, claims) => res.cookie(tokenCookie, jwt.sign(claims, jwtSecret, { expiresIn: '8h', issuer: 'fitmeal-kitchen', algorithm: 'HS256' }), { httpOnly: true, secure: secureCookie, sameSite: 'lax', maxAge: tokenLifetimeMs, path: '/' });
+const clearToken = (res) => res.clearCookie(tokenCookie, { httpOnly: true, secure: secureCookie, sameSite: 'lax', path: '/' });
+const readToken = (req) => req.cookies?.[tokenCookie] || (req.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]);
+const requireRole = (role, message) => (req, res, next) => {
+    const token = readToken(req);
+    if (!token) return res.status(401).json({ error: message });
+    try {
+        const claims = jwt.verify(token, jwtSecret, { issuer: 'fitmeal-kitchen', algorithms: ['HS256'] });
+        if (!claims || typeof claims !== 'object' || claims.role !== role || !claims.sub) return res.status(401).json({ error: message });
+        req.auth = claims;
+        next();
+    }
+    catch {
+        clearToken(res);
+        return res.status(401).json({ error: 'Your sign-in expired. Please sign in again.' });
+    }
+};
+const staffAuth = requireRole('staff', 'Staff sign-in required');
+const customerAuth = requireRole('customer', 'Sign in required');
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(compression());
 app.use(cors({ origin, credentials: true }));
 app.use(express.json({ limit: '32kb' }));
-const PgStore = connectPgSimple(session);
-app.use(session({ name: 'fitmeal.sid', store: new PgStore({ pool, tableName: 'user_sessions', createTableIfMissing: true }), secret: process.env.SESSION_SECRET || 'local-only-change-me', resave: false, saveUninitialized: false, cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.COOKIE_SECURE === 'true', maxAge: 8 * 60 * 60 * 1000 } }));
+app.use(cookieParser());
 const authLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
 const orderLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false });
-const auth = (req, res, next) => req.session.staff ? next() : res.status(401).json({ error: 'Staff sign-in required' });
 const money = (cents) => ({ amount: (cents / 100).toFixed(2), currency: 'NGN' });
 const publicOrder = (o, items) => ({ orderNumber: o.orderNumber, createdAt: o.createdAt, total: money(o.totalCents), paymentMethod: 'Pay at kitchen', items: items.map(i => ({ name: i.name, quantity: i.quantity, unitPrice: money(i.unitPriceCents) })) });
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'fitmeal-api' }));
+app.get('/api/health/db', async (_req, res) => {
+    try {
+        await pool.query('SELECT 1');
+        res.json({ ok: true, database: 'connected' });
+    }
+    catch {
+        res.status(503).json({ ok: false, database: 'unavailable' });
+    }
+});
 app.get('/api/menu', async (_req, res, next) => { try {
     const cats = await db.select().from(categories);
     const items = await db.select().from(menuItems);
@@ -44,14 +76,14 @@ app.post('/api/staff/login', authLimit, async (req, res, next) => { try {
     const [u] = await db.select().from(staffUsers).where(eq(staffUsers.email, v.data.email.toLowerCase())).limit(1);
     if (!u || !u.active || !(await bcrypt.compare(v.data.password, u.passwordHash)))
         return res.status(401).json({ error: 'Email or password is incorrect' });
-    req.session.staff = { id: u.id, email: u.email, role: u.role };
+    setToken(res, { sub: String(u.id), email: u.email, role: 'staff' });
     res.json({ staff: { email: u.email, role: u.role } });
 }
 catch (e) {
     next(e);
 } });
-app.post('/api/staff/logout', auth, (req, res) => req.session.destroy(() => res.json({ ok: true })));
-app.get('/api/staff/me', auth, (req, res) => res.json({ staff: req.session.staff }));
+app.post('/api/staff/logout', staffAuth, (_req, res) => { clearToken(res); res.json({ ok: true }); });
+app.get('/api/staff/me', staffAuth, (req, res) => res.json({ staff: { id: Number(req.auth.sub), email: req.auth.email, role: req.auth.role } }));
 app.post('/api/customers/register', authLimit, async (req, res, next) => { try {
     const v = z.object({ name: z.string().min(1).max(120), email: z.string().email().max(255), password: z.string().min(8).max(100) }).safeParse(req.body);
     if (!v.success)
@@ -62,8 +94,9 @@ app.post('/api/customers/register', authLimit, async (req, res, next) => { try {
         return res.status(409).json({ error: 'An account with this email already exists' });
     const passwordHash = await bcrypt.hash(v.data.password, 12);
     const [customer] = await db.insert(customers).values({ name: v.data.name, email, passwordHash }).returning();
-    req.session.customer = { id: customer.id, email: customer.email, name: customer.name };
-    res.json({ customer: req.session.customer });
+    const account = { id: customer.id, email: customer.email, name: customer.name };
+    setToken(res, { sub: String(customer.id), email: customer.email, name: customer.name, role: 'customer' });
+    res.json({ customer: account });
 }
 catch (e) {
     next(e);
@@ -75,21 +108,22 @@ app.post('/api/customers/login', authLimit, async (req, res, next) => { try {
     const [customer] = await db.select().from(customers).where(eq(customers.email, v.data.email.toLowerCase())).limit(1);
     if (!customer?.passwordHash || !(await bcrypt.compare(v.data.password, customer.passwordHash)))
         return res.status(401).json({ error: 'Email or password is incorrect' });
-    req.session.customer = { id: customer.id, email: customer.email, name: customer.name };
-    res.json({ customer: req.session.customer });
+    const account = { id: customer.id, email: customer.email, name: customer.name };
+    setToken(res, { sub: String(customer.id), email: customer.email, name: customer.name, role: 'customer' });
+    res.json({ customer: account });
 }
 catch (e) {
     next(e);
 } });
-app.get('/api/customers/me', (req, res) => req.session.customer ? res.json({ customer: req.session.customer }) : res.status(401).json({ error: 'Sign in required' }));
-app.post('/api/customers/logout', (req, res) => { delete req.session.customer; req.session.save(err => err ? res.status(500).json({ error: 'Could not sign out' }) : res.json({ ok: true })); });
+app.get('/api/customers/me', customerAuth, (req, res) => res.json({ customer: { id: Number(req.auth.sub), email: req.auth.email, name: req.auth.name } }));
+app.post('/api/customers/logout', customerAuth, (_req, res) => { clearToken(res); res.json({ ok: true }); });
 app.post('/api/orders', orderLimit, async (req, res, next) => {
     try {
         const parsed = orderSchema.safeParse(req.body);
         if (!parsed.success)
             return res.status(400).json({ error: 'Check your order details', details: parsed.error.flatten() });
         const input = parsed.data;
-        if (!canCreateOrder(input.source, Boolean(req.session.staff)))
+        if (!canCreateOrder(input.source, req.auth?.role === 'staff'))
             return res.status(401).json({ error: 'Staff sign-in required' });
         const existing = await db.select().from(orders).where(eq(orders.idempotencyKey, input.idempotencyKey)).limit(1);
         if (existing.length) {
@@ -104,7 +138,7 @@ app.post('/api/orders', orderLimit, async (req, res, next) => {
         const normalized = input.items.map(x => ({ item: byId.get(x.menuItemId), quantity: x.quantity }));
         const total = calculateTotalCents(normalized.map(x => ({ priceCents: x.item.priceCents, quantity: x.quantity })));
         const orderNo = `FM-${new Date().toISOString().slice(2, 10).replaceAll('-', '')}-${randomUUID().slice(0, 6).toUpperCase()}`;
-        const created = await db.transaction(async (tx) => { const [o] = await tx.insert(orders).values({ orderNumber: orderNo, customerId: input.source === 'web' ? req.session.customer?.id : undefined, customerName: input.customer?.name || req.session.customer?.name, customerEmail: input.customer?.email || req.session.customer?.email, subtotalCents: total, totalCents: total, source: input.source, idempotencyKey: input.idempotencyKey, notes: input.notes }).onConflictDoNothing({ target: orders.idempotencyKey }).returning(); if (!o)
+        const created = await db.transaction(async (tx) => { const [o] = await tx.insert(orders).values({ orderNumber: orderNo, customerId: input.source === 'web' && req.auth?.role === 'customer' ? Number(req.auth.sub) : undefined, customerName: input.customer?.name || req.auth?.name, customerEmail: input.customer?.email || req.auth?.email, subtotalCents: total, totalCents: total, source: input.source, idempotencyKey: input.idempotencyKey, notes: input.notes }).onConflictDoNothing({ target: orders.idempotencyKey }).returning(); if (!o)
             return null; const its = await tx.insert(orderItems).values(normalized.map(x => ({ orderId: o.id, menuItemId: x.item.id, name: x.item.name, quantity: x.quantity, unitPriceCents: x.item.priceCents }))).returning(); return { o, its }; });
         if (!created) {
             const [winner] = await db.select().from(orders).where(eq(orders.idempotencyKey, input.idempotencyKey)).limit(1);
@@ -129,7 +163,7 @@ app.get('/api/orders/:number', async (req, res, next) => { try {
 catch (e) {
     next(e);
 } });
-app.get('/api/staff/orders', auth, async (_req, res, next) => { try {
+app.get('/api/staff/orders', staffAuth, async (_req, res, next) => { try {
     const recent = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(50);
     const list = await Promise.all(recent.map(async (o) => { const its = await db.select().from(orderItems).where(eq(orderItems.orderId, o.id)); const attempts = await db.select().from(printAttempts).where(eq(printAttempts.orderId, o.id)).orderBy(desc(printAttempts.createdAt)).limit(1); return { ...publicOrder(o, its), printStatus: attempts[0]?.status || 'not_requested', source: o.source }; }));
     res.json({ orders: list });
@@ -137,7 +171,7 @@ app.get('/api/staff/orders', auth, async (_req, res, next) => { try {
 catch (e) {
     next(e);
 } });
-app.post('/api/staff/orders/:number/print', auth, async (req, res, next) => { try {
+app.post('/api/staff/orders/:number/print', staffAuth, async (req, res, next) => { try {
     const v = printSchema.safeParse(req.body);
     if (!v.success)
         return res.status(400).json({ error: 'Table and seat number are required' });
@@ -154,7 +188,7 @@ catch (e) {
     next(e);
 } });
 // Menu maintenance is restricted to staff/admin sessions; input is validated and prices remain integer minor units.
-app.put('/api/staff/menu/:id', auth, async (req, res, next) => { try {
+app.put('/api/staff/menu/:id', staffAuth, async (req, res, next) => { try {
     const v = z.object({ name: z.string().min(1).max(120), description: z.string().max(2000), priceCents: z.number().int().nonnegative(), categoryId: z.number().int().nullable(), imageUrl: z.string().url(), available: z.boolean(), labels: z.array(z.string().max(40)).max(20) }).safeParse(req.body);
     if (!v.success)
         return res.status(400).json({ error: 'Invalid menu item', details: v.error.flatten() });

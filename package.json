@@ -1,0 +1,7 @@
+{
+  "name": "fitmeal-kitchen",
+  "private": true,
+  "workspaces": ["client", "server"],
+  "scripts": {"dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"", "dev:client": "npm --workspace client run dev", "dev:server": "npm --workspace server run dev", "build": "npm run build --workspace server && npm run build --workspace client", "test": "npm --workspace server test"},
+  "devDependencies": {"concurrently": "^9.1.2"}
+}

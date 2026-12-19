@@ -23,8 +23,21 @@ const tokenCookie = 'fitmeal.token';
 const tokenLifetimeMs = 8 * 60 * 60 * 1000;
 const secureCookie = process.env.COOKIE_SECURE === 'true' || isProduction;
 const createToken = (claims) => jwt.sign(claims, jwtSecret, { expiresIn: '8h', issuer: 'fitmeal-kitchen', algorithm: 'HS256' });
-const setToken = (res, token) => res.cookie(tokenCookie, token, { httpOnly: true, secure: secureCookie, sameSite: 'lax', maxAge: tokenLifetimeMs, path: '/' });
-const clearToken = (res) => res.clearCookie(tokenCookie, { httpOnly: true, secure: secureCookie, sameSite: 'lax', path: '/' });
+const setToken = (res, token) =>
+    res.cookie(tokenCookie, token, {
+        httpOnly: true,
+        secure: secureCookie,
+        sameSite: isProduction ? 'none' : 'lax',
+        maxAge: tokenLifetimeMs,
+        path: '/'
+    });
+const clearToken = (res) =>
+    res.clearCookie(tokenCookie, {
+        httpOnly: true,
+        secure: secureCookie,
+        sameSite: isProduction ? 'none' : 'lax',
+        path: '/'
+    });
 const readToken = (req) => req.cookies?.[tokenCookie] || (req.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]);
 const requireRole = (role, message) => (req, res, next) => {
     const token = readToken(req);

@@ -1,0 +1,32 @@
+.supply-page .page-title { align-items: center; }
+.supply-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(260px,330px); gap:20px; align-items:start; }
+.supply-panel { background:var(--panel-bg, #fff); border:1px solid #e0e2ec; border-radius:16px; padding:22px; }
+.supply-panel h2 { margin:0; font-size:20px; color:#24243a; }
+.supply-heading { display:flex; align-items:center; gap:12px; margin-bottom:22px; }
+.supply-heading p, .supply-muted, .supply-calendar-key { color:#62677d; font-size:13px; margin:4px 0; }
+.supply-icon { display:grid; place-items:center; background:#ece8ff; color:#5438db; border-radius:10px; width:40px; height:40px; flex-shrink:0; }
+.supply-calendar-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:18px; }
+.supply-calendar-head h2 { font-size:17px; }
+.supply-calendar-head > div { display:flex; gap:5px; }
+.supply-calendar-head button { padding:6px; display:grid; place-items:center; }
+.supply-calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; text-align:center; }
+.supply-weekday { color:#666a7c; font-size:11px; font-weight:600; padding:4px 0; }
+.supply-calendar-grid button { position:relative; border:1px solid transparent; background:transparent; color:#33354c; border-radius:8px; min-height:34px; padding:4px 0 7px; font-size:13px; cursor:pointer; }
+.supply-calendar-grid button:hover { background:#f1eefe; }
+.supply-calendar-grid button.today { border-color:#8e7de7; }
+.supply-calendar-grid button.selected { background:#5438db; color:white; }
+.supply-calendar-grid button i, .supply-calendar-key i { display:inline-block; width:5px; height:5px; border-radius:50%; background:#7659ed; }
+.supply-calendar-grid button i { position:absolute; bottom:3px; left:calc(50% - 2px); }
+.supply-calendar-grid button.selected i { background:white; }
+.supply-calendar-key { display:flex; align-items:center; gap:7px; margin:16px 0; }
+.supply-today { width:100%; }
+.supply-empty { min-height:180px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; text-align:center; color:#62677d; }
+.supply-empty b { color:#30324a; }
+.supply-empty p { margin:0; font-size:13px; }
+.supply-table-wrap { overflow:auto; }
+.supply-table { width:100%; border-collapse:collapse; text-align:left; white-space:nowrap; font-size:14px; }
+.supply-table th { font-size:11px; text-transform:uppercase; color:#666a7c; }
+.supply-table th, .supply-table td { padding:12px 10px; border-bottom:1px solid #e8e8f0; }
+.supply-table td svg { vertical-align:middle; }
+@media(max-width:1050px) { .supply-layout { grid-template-columns:minmax(0,1fr); } .supply-calendar { max-width:420px; } }
+@media(max-width:600px) { .supply-page .page-title { align-items:flex-start; flex-direction:column; gap:12px; } .supply-panel { padding:16px; } }

@@ -22,7 +22,8 @@ if (!jwtSecret) throw new Error('JWT_SECRET (or JWT) is required in production')
 const tokenCookie = 'fitmeal.token';
 const tokenLifetimeMs = 8 * 60 * 60 * 1000;
 const secureCookie = process.env.COOKIE_SECURE === 'true' || isProduction;
-const setToken = (res, claims) => res.cookie(tokenCookie, jwt.sign(claims, jwtSecret, { expiresIn: '8h', issuer: 'fitmeal-kitchen', algorithm: 'HS256' }), { httpOnly: true, secure: secureCookie, sameSite: 'lax', maxAge: tokenLifetimeMs, path: '/' });
+const createToken = (claims) => jwt.sign(claims, jwtSecret, { expiresIn: '8h', issuer: 'fitmeal-kitchen', algorithm: 'HS256' });
+const setToken = (res, token) => res.cookie(tokenCookie, token, { httpOnly: true, secure: secureCookie, sameSite: 'lax', maxAge: tokenLifetimeMs, path: '/' });
 const clearToken = (res) => res.clearCookie(tokenCookie, { httpOnly: true, secure: secureCookie, sameSite: 'lax', path: '/' });
 const readToken = (req) => req.cookies?.[tokenCookie] || (req.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]);
 const requireRole = (role, message) => (req, res, next) => {
@@ -41,6 +42,17 @@ const requireRole = (role, message) => (req, res, next) => {
 };
 const staffAuth = requireRole('staff', 'Staff sign-in required');
 const customerAuth = requireRole('customer', 'Sign in required');
+const optionalAuth = (req, _res, next) => {
+    const token = readToken(req);
+    if (token) {
+        try {
+            const claims = jwt.verify(token, jwtSecret, { issuer: 'fitmeal-kitchen', algorithms: ['HS256'] });
+            if (claims && typeof claims === 'object') req.auth = claims;
+        }
+        catch { /* Guest checkout can proceed when an optional customer token has expired. */ }
+    }
+    next();
+};
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(compression());
@@ -76,8 +88,9 @@ app.post('/api/staff/login', authLimit, async (req, res, next) => { try {
     const [u] = await db.select().from(staffUsers).where(eq(staffUsers.email, v.data.email.toLowerCase())).limit(1);
     if (!u || !u.active || !(await bcrypt.compare(v.data.password, u.passwordHash)))
         return res.status(401).json({ error: 'Email or password is incorrect' });
-    setToken(res, { sub: String(u.id), email: u.email, role: 'staff' });
-    res.json({ staff: { email: u.email, role: u.role } });
+    const token = createToken({ sub: String(u.id), email: u.email, role: 'staff' });
+    setToken(res, token);
+    res.json({ staff: { email: u.email, role: u.role }, token });
 }
 catch (e) {
     next(e);
@@ -95,8 +108,9 @@ app.post('/api/customers/register', authLimit, async (req, res, next) => { try {
     const passwordHash = await bcrypt.hash(v.data.password, 12);
     const [customer] = await db.insert(customers).values({ name: v.data.name, email, passwordHash }).returning();
     const account = { id: customer.id, email: customer.email, name: customer.name };
-    setToken(res, { sub: String(customer.id), email: customer.email, name: customer.name, role: 'customer' });
-    res.json({ customer: account });
+    const token = createToken({ sub: String(customer.id), email: customer.email, name: customer.name, role: 'customer' });
+    setToken(res, token);
+    res.json({ customer: account, token });
 }
 catch (e) {
     next(e);
@@ -109,15 +123,16 @@ app.post('/api/customers/login', authLimit, async (req, res, next) => { try {
     if (!customer?.passwordHash || !(await bcrypt.compare(v.data.password, customer.passwordHash)))
         return res.status(401).json({ error: 'Email or password is incorrect' });
     const account = { id: customer.id, email: customer.email, name: customer.name };
-    setToken(res, { sub: String(customer.id), email: customer.email, name: customer.name, role: 'customer' });
-    res.json({ customer: account });
+    const token = createToken({ sub: String(customer.id), email: customer.email, name: customer.name, role: 'customer' });
+    setToken(res, token);
+    res.json({ customer: account, token });
 }
 catch (e) {
     next(e);
 } });
 app.get('/api/customers/me', customerAuth, (req, res) => res.json({ customer: { id: Number(req.auth.sub), email: req.auth.email, name: req.auth.name } }));
 app.post('/api/customers/logout', customerAuth, (_req, res) => { clearToken(res); res.json({ ok: true }); });
-app.post('/api/orders', orderLimit, async (req, res, next) => {
+app.post('/api/orders', orderLimit, optionalAuth, async (req, res, next) => {
     try {
         const parsed = orderSchema.safeParse(req.body);
         if (!parsed.success)
